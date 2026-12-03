@@ -95,6 +95,11 @@ rompiéndole el acceso a todos— el día que alguien se va.
   puede tardar eso en verse y no es un error; los errores no se guardan.
   `crear_orden` se rinde a los 3 s esperando el candado del cupo (0116) y el
   comprador ve MUCHA_DEMANDA: reintenta con la misma clave, sin reservar doble.
+- **La reserva dura 10 minutos, o 14 desde que se abre el cobro** (0117): un
+  trigger corre `expira_at` cuando la orden recibe su `pago_ref`, para que la
+  reserva viva más que el QR. Va atado a la pasarela: el comercio 1521 tiene
+  `config_comercio.vencimiento_min = 10` con `qr_sigue_vencimiento = 1` (03/12).
+  Si se cambia uno, se cambia el otro (reserva = vencimiento + 4).
 - **Los pagos de 4.000 Bs o más** al organizador quedan en aprobación manual del
   lado del liquidador. No es un error.
 - **El pago al organizador puede salir solo.** `pago_automatico` por
