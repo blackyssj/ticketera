@@ -90,6 +90,11 @@ rompiéndole el acceso a todos— el día que alguien se va.
   etag, así que la mejora grande está igual.
 - **La función `evento` manda `fecha` y `hora_inicio` crudos** además de
   `fecha_txt`. Usá los crudos; el texto no trae año.
+- **La página del evento y la cartelera guardan unos segundos** (`evento` 5 s,
+  `eventos` 10 s, en la memoria de cada instancia; 02/12). Un cambio del panel
+  puede tardar eso en verse y no es un error; los errores no se guardan.
+  `crear_orden` se rinde a los 3 s esperando el candado del cupo (0116) y el
+  comprador ve MUCHA_DEMANDA: reintenta con la misma clave, sin reservar doble.
 - **Los pagos de 4.000 Bs o más** al organizador quedan en aprobación manual del
   lado del liquidador. No es un error.
 - **El pago al organizador puede salir solo.** `pago_automatico` por

@@ -73,8 +73,40 @@ function cuandoAbre(iso: string): string {
   return `${Number(dd)} ${MES[Number(m) - 1]} · ${hora}`;
 }
 
+/* Diez segundos de memoria, por lo mismo que `evento` (ahí está la
+   historia del 02/12): en una apertura la portada se recarga cientos de
+   veces por minuto y cada recarga era una cartelera_publica() entera
+   contra una base que ya estaba ahogada con los pedidos de compra. Diez
+   y no cinco porque acá nadie elige un tipo: el "quedan pocas" atrasado
+   unos segundos no le cambia la compra a nadie, la página del evento
+   vuelve a contar al entrar. Los pedidos que llegan juntos esperan la
+   MISMA consulta; un error no se guarda. La copia es literal y no un
+   import porque estas funciones se despliegan sin bundlear. */
+const VIDA_MS = 10000;
+const EN_VUELO_MAX_MS = 20000;
+type Guardada = { creada: number; hasta: number; p: Promise<{ s: number; t: string }> };
+const MEMORIA = new Map<string, Guardada>();
+function recordado(clave: string, hacer: () => Promise<Response>) {
+  const ahora = Date.now();
+  const g = MEMORIA.get(clave);
+  if (g && (g.hasta > ahora && (g.hasta !== Infinity || ahora - g.creada < EN_VUELO_MAX_MS))) return g.p;
+  const nueva: Guardada = {
+    creada: ahora, hasta: Infinity,
+    p: hacer().then(async (r) => ({ s: r.status, t: await r.text() })),
+  };
+  MEMORIA.set(clave, nueva);
+  const soltar = () => { if (MEMORIA.get(clave) === nueva) MEMORIA.delete(clave); };
+  nueva.p.then((v) => { if (v.s === 200) nueva.hasta = Date.now() + VIDA_MS; else soltar(); }, soltar);
+  return nueva.p;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const r = await recordado("cartelera", armar);
+  return new Response(r.t, { status: r.s, headers: { ...CORS, "Content-Type": "application/json" } });
+});
+
+async function armar(): Promise<Response> {
   try {
     /* Lo que decide qué evento entra vive en la base, en cartelera_publica():
        publicado, con fecha de hoy (La Paz) en adelante, organizador activo
@@ -169,4 +201,4 @@ Deno.serve(async (req) => {
   } catch (err) {
     return json({ ok: false, motivo: String((err as Error).message ?? err) }, 500);
   }
-});
+}

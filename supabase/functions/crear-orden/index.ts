@@ -89,7 +89,16 @@ const FRASES: Array<[string, string]> = [
   ["MESA_EN_CURSO", "Ya hay una reserva de mesa con ese carnet esperando el pago. " +
                     "Terminá ese pago o esperá 10 minutos y volvé a intentar."],
 ];
+/* La base cortó la espera, no dijo que no (0116): crear_orden se rinde a
+   los 3 s esperando el candado del cupo, y PostgREST corta igual si se le
+   acaban las conexiones. No es un rechazo de la compra: la misma clave
+   reintenta sin reservar dos veces, así que se le dice que vuelva a tocar
+   en vez de "no se pudo reservar", que suena a que no hay más. */
+const ESPERA = /lock timeout|statement timeout|connection pool|too many connections/i;
 function traducir(m: string): { codigo: string | null; motivo: string } {
+  if (ESPERA.test(m))
+    return { codigo: "MUCHA_DEMANDA",
+             motivo: "Hay mucha gente comprando en este mismo momento. Esperá unos segundos y volvé a intentar." };
   for (const [codigo, motivo] of FRASES)
     if (m.includes(codigo + ":")) return { codigo, motivo };
   return { codigo: null, motivo: "No se pudo reservar. Probá de nuevo." };
@@ -269,7 +278,9 @@ Deno.serve(async (req) => {
       });
     } catch (err) {
       const t = traducir(String((err as Error).message));
-      return json({ ok: false, codigo: t.codigo, motivo: t.motivo }, 409);
+      // 503 y no 409: no es un conflicto con lo que eligió, es la base llena.
+      return json({ ok: false, codigo: t.codigo, motivo: t.motivo },
+                  t.codigo === "MUCHA_DEMANDA" ? 503 : 409);
     }
 
     /* El comprador vio un total y la base acaba de congelar otro: la tanda
