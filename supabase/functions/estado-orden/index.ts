@@ -35,11 +35,17 @@ const rpc = (fn: string, args: Record<string, unknown>) =>
 const PASARELA = (Deno.env.get("PASARELA") ?? "").trim().toLowerCase();
 const V2PRO    = Deno.env.get("V2PRO_URL") ?? "https://pay.scrum-technology.com/api/v2pro";
 
+/* Las respuestas de la pasarela que dicen "no se pagó" con certeza: con 20
+   minutos desde el cobro alcanzan para soltar el cupo (0119; el porqué está
+   en barrer-pagos, que usa la misma lista). Error, corte o un estado que no
+   esté acá: no se suelta nada. */
+const NO_PAGADO = new Set(["pendiente", "expirado", "rechazado", "rechazada"]);
+
 /* Le pregunta a la pasarela, no al navegador. Devuelve el monto cobrado para
    que emitir_orden() lo compare: emitir por un monto distinto al cobrado no
    se deshace, porque la persona ya entró al evento. */
-async function consultar(pago_ref: string): Promise<{ pagado: boolean; monto: number | null }> {
-  if (PASARELA !== "v2pro") return { pagado: true, monto: null };
+async function consultar(pago_ref: string): Promise<{ pagado: boolean; monto: number | null; estado: string }> {
+  if (PASARELA !== "v2pro") return { pagado: true, monto: null, estado: "pagado" };
   /* El mismo Basic que exige solicitud_pago.php. Acá no está confirmado que
      haga falta —la consulta ya manda usuario y pass en el cuerpo— pero si
      hiciera falta, el fallo sería del peor tipo posible: la pasarela cobra,
@@ -75,7 +81,7 @@ async function consultar(pago_ref: string): Promise<{ pagado: boolean; monto: nu
     });
   } catch (err) {
     console.error(`consulta a la pasarela sin respuesta (${pago_ref.slice(0, 40)}…): ${err}`);
-    return { pagado: false, monto: null };
+    return { pagado: false, monto: null, estado: "" };
   }
   const crudo = await r.text();
   const j = (() => { try { return JSON.parse(crudo); } catch { return {}; } })();
@@ -92,11 +98,15 @@ async function consultar(pago_ref: string): Promise<{ pagado: boolean; monto: nu
 
   if (String(j?.error ?? "0") !== "0") {
     console.error(`v2pro consulta rechazada: ${crudo.slice(0, 300)}`);
-    return { pagado: false, monto: null };
+    return { pagado: false, monto: null, estado: "" };
   }
+  /* El estado va tal cual (en minúsculas) para decidir si se suelta el
+     cupo (0119). Un error o un corte vuelven con estado vacío y no sueltan
+     nada. */
   return {
     pagado: ["pagado", "aprobado", "completado", "1"].includes(estado),
     monto: montoCrudo != null && montoCrudo !== "" ? Number(montoCrudo) : null,
+    estado,
   };
 }
 
@@ -148,14 +158,30 @@ Deno.serve(async (req) => {
       console.error(`PASARELA mal configurada: "${Deno.env.get("PASARELA") ?? ""}"`);
       return json({ ok: false, motivo: "La pasarela no está configurada correctamente. Avisale al organizador." }, 500);
     }
-    const { orden } = await req.json();
+    const { orden, no_soltar } = await req.json();
     if (!orden) return json({ ok: false, motivo: "Falta la orden." }, 400);
 
     const o = await uno(`ordenes?id=eq.${orden}&select=id,estado,total,pago_ref,comprador_nombre`);
     if (!o) return json({ ok: false, motivo: "Esa orden no existe." }, 404);
 
-    if (o.estado === "pendiente" && o.pago_ref) {
-      const { pagado, monto } = await consultar(o.pago_ref);
+    /* También las vencidas con cobro: desde 0119 una orden queda 'vencida'
+       cuando se suelta su cupo, y si después igual entra el pago (el BCP
+       avisó tarde) tiene que emitirse en cuanto alguien pregunte, no cuando
+       el barrido la saque en su muestra. emitir_orden emite una vencida
+       directo. */
+    if ((o.estado === "pendiente" || o.estado === "vencida") && o.pago_ref) {
+      const { pagado, monto, estado } = await consultar(o.pago_ref);
+      if (!pagado && o.estado === "pendiente" && !no_soltar && NO_PAGADO.has(estado)) {
+        /* 0119: la orden retiene el cupo hasta que se confirme que el cobro
+           no se pagó. soltar_cobro mira además que hayan pasado 20 minutos
+           desde que se abrió el cobro y, si no, no hace nada. Un fallo acá
+           no cambia la respuesta: el barrido lo vuelve a intentar al
+           minuto. aviso-pasarela pide no_soltar: la pasarela avisa ANTES de
+           marcar el cobro pagado, y ese "pendiente" es justo el que no hay
+           que creer. */
+        await rpc("soltar_cobro", { p_orden: o.id })
+          .catch((e) => console.error(`soltar_cobro falló para ${o.id}: ${e}`));
+      }
       if (pagado) {
         const r = await rpc("emitir_orden",
           { p_orden: o.id, p_monto_cobrado: monto, p_pago_ref: o.pago_ref });

@@ -37,6 +37,15 @@ const V2PRO    = Deno.env.get("V2PRO_URL") ?? "https://pay.scrum-technology.com/
    a un desconocido disparar consultas contra el comercio a discreción. */
 const CLAVE = Deno.env.get("BARRIDO_CLAVE") ?? "";
 
+/* Las respuestas de la pasarela que dicen "no se pagó" con certeza (0119).
+   Con 20 minutos desde el cobro (lo mira soltar_cobro adentro de la base)
+   cualquiera de ellas alcanza para soltar el cupo: pagow.php ya no ofrece
+   ni QR ni tarjeta y el último QR murió a los 14. No se espera a EXPIRADO:
+   ese lo pone un cron de la pasarela que no vence los rechazados ni los
+   cobros con Mastercard, y si deja de correr nadie se entera. Un estado que
+   no esté acá, un error o un corte no sueltan nada. */
+const NO_PAGADO = new Set(["pendiente", "expirado", "rechazado", "rechazada"]);
+
 /* La consulta, con los nombres que la API pide de verdad: el parámetro es
    `id_transaccion` (no `codigo`) y el estado viene en datos.estado (no
    so_estado). Con los otros nombres contesta {"error":"1009"} y la orden
@@ -57,7 +66,7 @@ async function consultar(pago_ref: string, signal?: AbortSignal) {
   const j = (() => { try { return JSON.parse(crudo); } catch { return {}; } })();
   if (String(j?.error ?? "0") !== "0") {
     console.error(`consulta rechazada (${pago_ref.slice(0, 40)}…): ${crudo.slice(0, 200)}`);
-    return { pagado: false, monto: null as number | null };
+    return { pagado: false, monto: null as number | null, estado: "" };
   }
   const d = j?.datos;
   const fila = Array.isArray(d) ? (d[0] ?? {}) : (d ?? {});
@@ -66,6 +75,7 @@ async function consultar(pago_ref: string, signal?: AbortSignal) {
   return {
     pagado: ["pagado", "aprobado", "completado", "1"].includes(estado),
     monto: monto != null && monto !== "" ? Number(monto) : null,
+    estado,
   };
 }
 
@@ -122,9 +132,9 @@ Deno.serve(async (req) => {
   if (PASARELA !== "v2pro") return json({ ok: true, salteado: "pasarela simulada", revisadas: 0 });
 
   try {
-    const pendientes: Array<{ id: string; pago_ref: string; urgente?: boolean }> =
-      await rpc("pagos_a_confirmar", { p_limite: 20 });
-    let emitidas = 0, revision = 0, revisadas = 0, cortadas = 0;
+    const pendientes: Array<{ id: string; pago_ref: string; urgente?: boolean; soltable?: boolean }> =
+      await rpc("pagos_a_confirmar", { p_limite: 30 });
+    let emitidas = 0, revision = 0, revisadas = 0, cortadas = 0, soltadas = 0;
     const correos: Promise<void>[] = [];
 
     /* De a CONCURRENCIA consultas a la vez (2 y no más: la pasarela ya se
@@ -135,9 +145,11 @@ Deno.serve(async (req) => {
        siguiente. Lo que no entró en esta corrida entra en la próxima. */
     const CONCURRENCIA = 2, TOPE_CONSULTA_MS = 5000, PLAZO_MS = 12000;
     const inicio = Date.now();
-    /* Primero las urgentes (0118: a punto de soltar el cupo o recién
-       soltado), en el orden en que vienen: si el plazo corta la cola, que
-       no las corte a ellas. El resto, mezclado: pagos_a_confirmar trae
+    /* Primero las urgentes (0119: con el cobro abierto hace 20 min o más,
+       o recién soltadas), en el orden en que vienen: si el plazo corta la
+       cola, que no las corte a ellas. Se piden 30 y no 20 porque desde 0119
+       el barrido es el que suelta los carritos abandonados, uno por
+       consulta; el plazo de la corrida sigue poniendo el techo real. El resto, mezclado: pagos_a_confirmar trae
        primero las nuevas y al final la muestra de las viejas, y con la
        pasarela lenta el plazo cortaba siempre esa muestra. Así lo que no
        entra se reparte. */
@@ -149,16 +161,26 @@ Deno.serve(async (req) => {
     }
     cola.unshift(...urgentes);
 
-    const revisar = async (o: { id: string; pago_ref: string }) => {
+    const revisar = async (o: { id: string; pago_ref: string; soltable?: boolean }) => {
       const ctl = new AbortController();
       const reloj = setTimeout(() => ctl.abort(), TOPE_CONSULTA_MS);
-      let consulta: { pagado: boolean; monto: number | null };
+      let consulta: { pagado: boolean; monto: number | null; estado: string };
       try { consulta = await consultar(o.pago_ref, ctl.signal); }
       catch (e) { cortadas++; console.error(`barrido: consulta de ${o.id} sin respuesta — ${e}`); return; }
       finally { clearTimeout(reloj); }
       revisadas++;
-      const { pagado, monto } = consulta;
-      if (!pagado) return;
+      const { pagado, monto, estado } = consulta;
+      if (!pagado) {
+        /* 0119: el cupo de una orden con cobro se suelta cuando la pasarela
+           confirma que no se pagó, no por reloj. soltar_cobro vuelve a mirar
+           los 20 minutos adentro; un fallo queda para el minuto siguiente. */
+        if (o.soltable === true && NO_PAGADO.has(estado)) {
+          const s = await rpc("soltar_cobro", { p_orden: o.id })
+            .catch((e) => { console.error(`barrido: soltar_cobro de ${o.id} falló — ${e}`); return null; });
+          if (s?.ok) { soltadas++; console.log(`barrido: soltado ${o.id} (cobro sin pagar: ${estado})`); }
+        }
+        return;
+      }
       /* emitir_orden compara el monto cobrado contra el total y, si no
          coincide, manda la orden a revisión manual en vez de emitir.
          Se le pasa el monto a propósito: emitir por una cifra distinta a
@@ -198,7 +220,7 @@ Deno.serve(async (req) => {
     else await Promise.all(correos);
 
     return json({ ok: true, candidatas: (pendientes ?? []).length, revisadas, cortadas,
-                  emitidas, revision, correos: correos.length });
+                  emitidas, revision, soltadas, correos: correos.length });
   } catch (err) {
     console.error(`barrido falló: ${String((err as Error).message ?? err)}`);
     return json({ ok: false, motivo: String((err as Error).message ?? err) }, 500);

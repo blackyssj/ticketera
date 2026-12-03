@@ -95,18 +95,25 @@ rompiéndole el acceso a todos— el día que alguien se va.
   puede tardar eso en verse y no es un error; los errores no se guardan.
   `crear_orden` se rinde a los 3 s esperando el candado del cupo (0116) y el
   comprador ve MUCHA_DEMANDA: reintenta con la misma clave, sin reservar doble.
-- **La reserva dura 10 minutos, o 14 desde que se abre el cobro** (0117): un
-  trigger corre `expira_at` cuando la orden recibe su `pago_ref`, para que la
-  reserva viva más que el QR. Va atado a la pasarela: el comercio 1521 tiene
-  `config_comercio.vencimiento_min = 10` con `qr_sigue_vencimiento = 1` (03/12).
-  Si se cambia uno, se cambia el otro (reserva = vencimiento + 4).
+- **La reserva dura 10 minutos; con el cobro abierto, hasta que la pasarela
+  confirme que murió** (0117, 0119). Cuando la orden recibe su `pago_ref`, un
+  trigger anota `cobro_abierto_at` y corre `expira_at` a 60 minutos (tope
+  duro). El cupo se suelta antes sólo con `soltar_cobro()`, que llaman
+  `estado-orden` y el barrido cuando la pasarela contesta que no está pagado
+  (pendiente, expirado, rechazado) y pasaron 20 minutos desde el cobro; la
+  marca 'vencida' y libera la mesa. Si algo se cae, el cupo queda retenido en
+  vez de venderse dos veces. Una 'vencida' con `pago_ref` todavía se emite si
+  entra el pago. Va atado a la pasarela: el QR del comercio 1521 dura lo que
+  el cobro (`config_comercio.vencimiento_min = 10`, `qr_sigue_vencimiento =
+  1`, 03/12). Si se cambia el vencimiento, revisar los 20 minutos de
+  `soltar_cobro`.
 - **La pasarela avisa cada pago de 1521** (03/12): `notificaciones/1521.php`
   en v2pro llama a `aviso-pasarela` con el `id_transaccion` (= `pago_ref`). El
   aviso no trae nada creíble: la función busca la orden y le pregunta a
   `estado-orden` durante unos 2 minutos. Si no llega, queda el barrido, que
-  desde 0118 mira primero las órdenes a 3 min o menos de soltar el cupo y las
-  que lo soltaron hace 10 min o menos, y mantiene el escalonado por edad (cada
-  consulta le pega a `solicitudpagos` en v2pro). Log del lado de la pasarela:
+  mira primero las órdenes con el cobro abierto hace 20 min o más y las que
+  soltaron el cupo hace 10 min o menos (0119), y mantiene el escalonado por
+  edad (cada consulta le pega a `solicitudpagos` en v2pro). Log del lado de la pasarela:
   `[aviso 1521]` en `/var/log/php-fpm/www-error.log`.
 - **Los pagos de 4.000 Bs o más** al organizador quedan en aprobación manual del
   lado del liquidador. No es un error.

@@ -109,3 +109,20 @@ begin
   end if;
   raise notice 'OK invariante 6 - nadie autenticado trunca';
 end $$;
+
+do $$
+declare v_n int;
+begin
+  -- 0119: una orden con cobro abierto suelta el cupo cuando el barrido o
+  -- estado-orden confirman con la pasarela que no se pagó, a los 20 minutos.
+  -- Si a los 30 sigue reteniendo, algo no está soltando (barrido caído,
+  -- pasarela sin contestar) y el evento puede verse agotado sin estarlo
+  -- hasta el tope de 60. Unas pocas pueden estar en camino; muchas, no.
+  select count(*) into v_n from ordenes
+   where estado = 'pendiente' and pago_ref is not null and expira_at > now()
+     and cobro_abierto_at < now() - interval '30 minutes';
+  if v_n > 3 then
+    raise exception 'TEST_FAIL: % órdenes retienen cupo con el cobro abierto hace más de 30 min (¿barrido o pasarela caídos?)', v_n;
+  end if;
+  raise notice 'OK invariante 7 - los cobros muertos sueltan el cupo';
+end $$;
