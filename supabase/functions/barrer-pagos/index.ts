@@ -122,7 +122,7 @@ Deno.serve(async (req) => {
   if (PASARELA !== "v2pro") return json({ ok: true, salteado: "pasarela simulada", revisadas: 0 });
 
   try {
-    const pendientes: Array<{ id: string; pago_ref: string }> =
+    const pendientes: Array<{ id: string; pago_ref: string; urgente?: boolean }> =
       await rpc("pagos_a_confirmar", { p_limite: 20 });
     let emitidas = 0, revision = 0, revisadas = 0, cortadas = 0;
     const correos: Promise<void>[] = [];
@@ -135,14 +135,19 @@ Deno.serve(async (req) => {
        siguiente. Lo que no entró en esta corrida entra en la próxima. */
     const CONCURRENCIA = 2, TOPE_CONSULTA_MS = 5000, PLAZO_MS = 12000;
     const inicio = Date.now();
-    /* Mezclada: pagos_a_confirmar trae primero las nuevas y al final la
-       muestra de las viejas, y con la pasarela lenta el plazo cortaba
-       siempre esa muestra. Así lo que no entra se reparte. */
-    const cola = [...(pendientes ?? [])];
+    /* Primero las urgentes (0118: a punto de soltar el cupo o recién
+       soltado), en el orden en que vienen: si el plazo corta la cola, que
+       no las corte a ellas. El resto, mezclado: pagos_a_confirmar trae
+       primero las nuevas y al final la muestra de las viejas, y con la
+       pasarela lenta el plazo cortaba siempre esa muestra. Así lo que no
+       entra se reparte. */
+    const urgentes = (pendientes ?? []).filter((o) => o.urgente === true);
+    const cola = (pendientes ?? []).filter((o) => o.urgente !== true);
     for (let i = cola.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [cola[i], cola[j]] = [cola[j], cola[i]];
     }
+    cola.unshift(...urgentes);
 
     const revisar = async (o: { id: string; pago_ref: string }) => {
       const ctl = new AbortController();
