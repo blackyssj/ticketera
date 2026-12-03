@@ -1,0 +1,27 @@
+-- 0116 — crear_orden deja de esperar el candado del cupo para siempre.
+--
+-- 02/12/2026, apertura de Bad Santa (LÜMEN): ~320 pedidos de compra por
+-- minuto contra los mismos tipos de entrada. crear_orden toma la fila de
+-- fase_precio FOR UPDATE (y tipo_entrada FOR NO KEY UPDATE) para contar el
+-- cupo sin vender de más, así que las compras de un mismo tipo pasan de a
+-- una. Eso está bien mientras cada una dura milisegundos. Con la base Micro
+-- ahogada de lectura cada una duraba segundos, las de atrás esperaban el
+-- candado SIN TOPE con su conexión tomada, el pool de PostgREST (20) se
+-- llenó de esperas y desde ahí no entraba nadie: ni la compra, ni la página
+-- del evento, ni el panel. Caído de 19:01 a 19:29.
+--
+-- Con lock_timeout la que no consigue el candado en 3 s se rinde, suelta la
+-- conexión y el comprador ve "hay mucha gente, volvé a intentar"
+-- (MUCHA_DEMANDA en crear-orden). El reintento va con la misma client_key,
+-- así que no reserva dos veces. Tres segundos y no uno: en una apertura
+-- normal la cola de un tipo dura menos que eso y nadie tiene que ver el
+-- aviso; y no diez, porque diez segundos de candado por conexión con 20
+-- conexiones es justo lo que nos tumbó.
+--
+-- Por qué en la función y no en el rol: authenticator / service_role
+-- atienden TODO (panel, puerta, liquidación); un tope global le cortaría
+-- operaciones largas que sí tienen que esperar. Acá aplica sólo mientras
+-- corre crear_orden y vuelve solo al salir. Es un GUC común (no de
+-- superusuario), así que la migración aplica tal cual en Supabase.
+alter function public.crear_orden(uuid, jsonb, jsonb, uuid, text, uuid)
+  set lock_timeout = '3s';

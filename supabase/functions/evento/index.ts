@@ -101,17 +101,61 @@ const FALTA: Record<string, [string, number]> = {
   fase:        ["No hay ninguna fase de venta abierta.", 409],
 };
 
+/* Unos segundos de memoria (02/12/2026). En la apertura de Bad Santa de
+   LÜMEN esta función recibió ~500 pedidos por minuto de gente recargando
+   la página a la espera de las 19:00, cada uno con su viaje a
+   evento_publico(). Sumados a las 300 compras que peleaban el cupo al mismo
+   tiempo, la base se quedó sin conexiones y se cayó 28 minutos (19:01 a
+   19:29), con la venta en su mejor momento.
+
+   Lo que devuelve esta función es igual para todos los que miran el mismo
+   evento. Así que cada instancia le pregunta a la base una vez cada 5 s por
+   evento, mire quien mire, y —esto es lo que salva el pico— los pedidos que
+   llegan mientras esa consulta está en vuelo esperan su misma respuesta en
+   vez de lanzar otra: mil recargas en el mismo segundo son una consulta,
+   no mil.
+
+   Lo que puede quedar viejo son 5 s de disponibilidad, y eso no vende de
+   más: crear_orden vuelve a contar con candado. Las fallas no se guardan
+   (si la base no contestó, el próximo pedido vuelve a intentar), y una
+   consulta que lleva más de 20 s en vuelo deja de compartirse: si quedó
+   colgada, no arrastra a todos los que vienen detrás. */
+const VIDA_MS = 5000;
+const EN_VUELO_MAX_MS = 20000;
+type Guardada = { creada: number; hasta: number; p: Promise<{ s: number; t: string }> };
+const MEMORIA = new Map<string, Guardada>();
+function recordado(clave: string, hacer: () => Promise<Response>) {
+  const ahora = Date.now();
+  const g = MEMORIA.get(clave);
+  if (g && (g.hasta > ahora && (g.hasta !== Infinity || ahora - g.creada < EN_VUELO_MAX_MS))) return g.p;
+  const nueva: Guardada = {
+    creada: ahora, hasta: Infinity,
+    p: hacer().then(async (r) => ({ s: r.status, t: await r.text() })),
+  };
+  MEMORIA.set(clave, nueva);
+  const soltar = () => { if (MEMORIA.get(clave) === nueva) MEMORIA.delete(clave); };
+  nueva.p.then((v) => { if (v.s === 200) nueva.hasta = Date.now() + VIDA_MS; else soltar(); }, soltar);
+  // Tope de claves: un link inventado por evento no puede inflar la memoria.
+  if (MEMORIA.size > 500) MEMORIA.delete(MEMORIA.keys().next().value!);
+  return nueva.p;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  try {
-    const u = new URL(req.url);
-    let org = u.searchParams.get("organizador"), ev = u.searchParams.get("evento");
-    if (req.method === "POST") {
-      const b = await req.json().catch(() => ({}));
-      org = b.organizador ?? org; ev = b.evento ?? ev;
-    }
-    if (!org || !ev) return json({ ok: false, motivo: "Falta organizador o evento." }, 400);
+  const u = new URL(req.url);
+  let org = u.searchParams.get("organizador"), ev = u.searchParams.get("evento");
+  if (req.method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    org = b.organizador ?? org; ev = b.evento ?? ev;
+  }
+  if (!org || !ev) return json({ ok: false, motivo: "Falta organizador o evento." }, 400);
+  const o = String(org), e = String(ev);
+  const r = await recordado(`${o}\n${e}`, () => armar(o, e));
+  return new Response(r.t, { status: r.s, headers: { ...CORS, "Content-Type": "application/json" } });
+});
 
+async function armar(org: string, ev: string): Promise<Response> {
+  try {
     /* Dónde va el QR sobre el arte (0115). Aparte de evento_publico, para no
        redefinir esa función por dos números, y EN PARALELO con ella: se busca
        por el link (slug del organizador y del evento) y no por el id, que
@@ -289,4 +333,4 @@ Deno.serve(async (req) => {
   } catch (err) {
     return json({ ok: false, motivo: String((err as Error).message ?? err) }, 500);
   }
-});
+}
