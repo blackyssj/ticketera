@@ -59,15 +59,16 @@ async function confirmar(orden: string) {
     for (const ms of ESPERAS_MS) {
       await dormir(ms);
       const r = await fetch(`${SB}/functions/v1/estado-orden`, {
-        method: "POST", headers: H, body: JSON.stringify({ orden }),
+        method: "POST", headers: H, body: JSON.stringify({ orden, no_soltar: true }),
         signal: AbortSignal.timeout(20000),
       }).catch(() => null);
       const j = r ? await r.json().catch(() => null) : null;
       const estado = j?.estado ?? null;
-      /* pagada: listo. vencida o revision_manual: ya no es de este camino
-         (el barrido rescata la vencida pagada, la revisión la mira una
-         persona). Solo "pendiente" o una respuesta rota vuelve a preguntar. */
-      if (estado && estado !== "pendiente") {
+      /* pagada: listo. revision_manual: la mira una persona. "pendiente",
+         "vencida" (0119: se soltó el cupo y el pago llegó tarde) o una
+         respuesta rota vuelven a preguntar: el aviso llega antes de que la
+         pasarela marque el cobro pagado. */
+      if (estado && estado !== "pendiente" && estado !== "vencida") {
         console.log(`aviso-pasarela: ${orden} → ${estado}`);
         return;
       }
@@ -91,7 +92,7 @@ Deno.serve(async (req) => {
       console.log(`aviso-pasarela: id_transaccion sin orden (${tx.slice(0, 36)}…)`);
       return json({ ok: true, conocida: false });
     }
-    if (o.estado !== "pendiente") return json({ ok: true, estado: o.estado });
+    if (o.estado !== "pendiente" && o.estado !== "vencida") return json({ ok: true, estado: o.estado });
 
     if (!EN_CURSO.has(o.id)) {
       EN_CURSO.add(o.id);

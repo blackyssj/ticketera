@@ -87,7 +87,7 @@ const FRASES: Array<[string, string]> = [
   ["FALTA_CORREO", "Para una mesa necesitamos tu correo: ahí te llegan el QR y el recibo."],
   ["YA_TIENE_MESA", "Ese carnet ya tiene una mesa en este evento. Es una mesa por persona."],
   ["MESA_EN_CURSO", "Ya hay una reserva de mesa con ese carnet esperando el pago. " +
-                    "Terminá ese pago o esperá unos 15 minutos y volvé a intentar."],
+                    "Terminá ese pago o esperá unos 20 minutos y volvé a intentar."],
 ];
 /* La base cortó la espera, no dijo que no (0116): crear_orden se rinde a
    los 3 s esperando el candado del cupo, y PostgREST corta igual si se le
