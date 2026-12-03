@@ -100,6 +100,14 @@ rompiéndole el acceso a todos— el día que alguien se va.
   reserva viva más que el QR. Va atado a la pasarela: el comercio 1521 tiene
   `config_comercio.vencimiento_min = 10` con `qr_sigue_vencimiento = 1` (03/12).
   Si se cambia uno, se cambia el otro (reserva = vencimiento + 4).
+- **La pasarela avisa cada pago de 1521** (03/12): `notificaciones/1521.php`
+  en v2pro llama a `aviso-pasarela` con el `id_transaccion` (= `pago_ref`). El
+  aviso no trae nada creíble: la función busca la orden y le pregunta a
+  `estado-orden` durante unos 2 minutos. Si no llega, queda el barrido, que
+  desde 0118 mira primero las órdenes a 3 min o menos de soltar el cupo y las
+  que lo soltaron hace 10 min o menos, y mantiene el escalonado por edad (cada
+  consulta le pega a `solicitudpagos` en v2pro). Log del lado de la pasarela:
+  `[aviso 1521]` en `/var/log/php-fpm/www-error.log`.
 - **Los pagos de 4.000 Bs o más** al organizador quedan en aprobación manual del
   lado del liquidador. No es un error.
 - **El pago al organizador puede salir solo.** `pago_automatico` por
