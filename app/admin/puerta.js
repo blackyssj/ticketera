@@ -751,10 +751,13 @@ function bucle(gen) {
   try { img = P.ctx.getImageData(0, 0, dest, dest); }
   catch { return; }            // canvas manchado: no debería pasar, no se cae
 
-  /* dontInvert: el QR de la entrada es negro sobre blanco (ticket.js
-     dibuja la caja en #fff). Probar también el invertido duplica el
-     costo de cada cuadro para leer un QR que no emitimos. */
-  const r = window.jsQR(img.data, dest, dest, { inversionAttempts: "dontInvert" });
+  /* attemptBoth: el QR del correo (enviar-entradas) es una tabla HTML, y
+     el modo oscuro de Gmail y de Mail la da vuelta: módulos blancos sobre
+     fondo negro. Con dontInvert eso no se leía nunca y en la noche de Bad
+     Santa (19/12) los porteros cargaban a mano cada entrada del correo.
+     Probar el invertido duplica el trabajo de cada cuadro, pero es un
+     cuadro cada LECTURA_MS sobre 640 px como mucho: el teléfono lo banca. */
+  const r = window.jsQR(img.data, dest, dest, { inversionAttempts: "attemptBoth" });
   if (r && r.data) mirar(r.data);
 }
 
